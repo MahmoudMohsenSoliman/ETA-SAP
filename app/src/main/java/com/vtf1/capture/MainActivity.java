@@ -31,6 +31,7 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -337,6 +338,16 @@ public class MainActivity extends Activity {
 
     private static String label(CredStore.Account a) { return (a.label.isEmpty() ? a.user : a.label) + "  —  " + a.user; }
 
+    // تمرير رأسي لمحتوى النوافذ عند كثرة الحسابات أو ظهور لوحة المفاتيح
+    private ScrollView scrolled(View content) {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(false);
+        sv.setScrollbarFadingEnabled(false);
+        sv.setVerticalScrollBarEnabled(true);
+        sv.addView(content, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sv;
+    }
+
     private void manageAccounts() {
         List<CredStore.Account> list = creds.list();
         LinearLayout box = new LinearLayout(this);
@@ -365,7 +376,7 @@ public class MainActivity extends Activity {
         auto.setChecked(creds.autoSubmit());
         auto.setOnCheckedChangeListener((b, c) -> creds.setAutoSubmit(c));
         box.addView(auto);
-        dlg[0] = new AlertDialog.Builder(this).setTitle("حسابات الدخول").setView(box)
+        dlg[0] = new AlertDialog.Builder(this).setTitle("حسابات الدخول").setView(scrolled(box))
             .setPositiveButton("إضافة حساب", (d, w) -> editAccount(-1, false))
             .setNegativeButton("إغلاق", null).show();
     }
@@ -382,7 +393,7 @@ public class MainActivity extends Activity {
         EditText p = field("كلمة المرور", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, cur == null ? "" : cur.pass);
         u.setTextDirection(View.TEXT_DIRECTION_LTR); p.setTextDirection(View.TEXT_DIRECTION_LTR);
         box.addView(l); box.addView(u); box.addView(p);
-        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(cur == null ? "إضافة حساب" : "تعديل الحساب").setView(box)
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(cur == null ? "إضافة حساب" : "تعديل الحساب").setView(scrolled(box))
             .setPositiveButton("حفظ", (d, w) -> {
                 String us = u.getText().toString().trim(), pa = p.getText().toString();
                 if (us.isEmpty() || pa.isEmpty()) { Toast.makeText(this, "أدخل اسم المستخدم وكلمة المرور", Toast.LENGTH_SHORT).show(); return; }
