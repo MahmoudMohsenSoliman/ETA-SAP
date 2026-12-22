@@ -558,3 +558,32 @@
     } catch (x) { /* ignore */ }
   }, true);
 })();
+
+// ===== رصد تسجيل الدخول: عند الضغط على "Log in" نضع علامة، وبعد دخول المنظومة نُبلغ الإضافة لتحديث القوائم =====
+(function () {
+  if (window.__vtf1LoginHooked || typeof document === 'undefined') return;
+  window.__vtf1LoginHooked = true;
+  const K = 'vtf1_login_pending';
+  const mark = function () { try { localStorage.setItem(K, String(Date.now())); } catch (e) { /* ignore */ } };
+  const hasPwd = function () { return !!document.querySelector('input[type="password"]'); };
+  document.addEventListener('click', function (e) {
+    try {
+      if (!hasPwd()) return;
+      const el = e.target.closest && e.target.closest('button,input[type="submit"],a,[role="button"]');
+      if (el) mark();
+    } catch (x) { /* ignore */ }
+  }, true);
+  document.addEventListener('submit', function () { try { if (hasPwd()) mark(); } catch (x) { /* ignore */ } }, true);
+  document.addEventListener('keydown', function (e) { try { if (e.key === 'Enter' && e.target && e.target.type === 'password') mark(); } catch (x) { /* ignore */ } }, true);
+  // عند تحميل صفحة بعد الدخول: لا توجد خانة كلمة مرور + علامة حديثة => تم الدخول
+  setTimeout(function () {
+    try {
+      const t = parseInt(localStorage.getItem(K) || '0', 10);
+      if (!t) return;
+      if (Date.now() - t > 10 * 60 * 1000) { localStorage.removeItem(K); return; }
+      if (hasPwd()) return; // ما زلنا في صفحة الدخول
+      localStorage.removeItem(K);
+      window.postMessage({ __vtf1: true, rec: { __loggedin: true } }, '*');
+    } catch (x) { /* ignore */ }
+  }, 3000);
+})();
