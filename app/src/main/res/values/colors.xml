@@ -1,0 +1,9 @@
+<resources>
+    <color name="brand">#0B7A4B</color>
+    <color name="brand_dark">#075C38</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="bg">#F4F7F6</color>
+    <color name="muted">#5B6B64</color>
+    <color name="pill">#D8EFE3</color>
+    <color name="icon_bg">#0B7A4B</color>
+</resources>

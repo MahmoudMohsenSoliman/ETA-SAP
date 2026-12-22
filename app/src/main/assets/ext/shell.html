@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VTF1</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #f4f7f6; }
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: none; background: #f4f7f6; }
+  iframe.on { display: block; }
+</style>
+</head>
+<body>
+<script>
+// ===== نواة بديلة لـ chrome.* (التخزين، الرسائل، التنزيل، التبويبات) =====
+(function () {
+  var core = window.__core = {};
+  var DB = null;
+  function db() {
+    if (DB) return DB;
+    DB = new Promise(function (res, rej) {
+      var r = indexedDB.open('vtf1-kv', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('kv'); };
+      r.onsuccess = function () { res(r.result); };
+      r.onerror = function () { rej(r.error); };
+    });
+    return DB;
+  }
+  function tx(mode, fn) {
+    return db().then(function (d) { return new Promise(function (res, rej) {
+      var t = d.transaction('kv', mode), s = t.objectStore('kv'), out = fn(s);
+      t.oncomplete = function () { res(out && out.result !== undefined ? out.result : undefined); };
+      t.onerror = function () { rej(t.error); };
+    }); });
+  }
+  var changeL = [];
+  var storage = {
+    get: function (keys) {
+      var list = keys == null ? null : (Array.isArray(keys) ? keys : (typeof keys === 'string' ? [keys] : Object.keys(keys)));
+      var defaults = (keys && typeof keys === 'object' && !Array.isArray(keys)) ? keys : {};
+      return db().then(function (d) { return new Promise(function (res, rej) {
+        var t = d.transaction('kv', 'readonly'), s = t.objectStore('kv'), out = {};
+        if (list === null) {
+          var c = s.openCursor();
+          c.onsuccess = function () { var cur = c.result; if (cur) { out[cur.key] = cur.value; cur.continue(); } };
+        } else list.forEach(function (k) { var g = s.get(k); g.onsuccess = function () { if (g.result !== undefined) out[k] = g.result; else if (k in defaults) out[k] = defaults[k]; }; });
+        t.oncomplete = function () { res(out); };
+        t.onerror = function () { rej(t.error); };
+      }); });
+    },
+    set: function (obj) {
+      var ch = {};
+      return tx('readwrite', function (s) { Object.keys(obj).forEach(function (k) { s.put(obj[k], k); ch[k] = { newValue: obj[k] }; }); }).then(function () {
+        changeL.slice().forEach(function (f) { try { f(ch, 'local'); } catch (e) { /* ignore */ } });
+      });
+    },
+    remove: function (keys) {
+      var list = Array.isArray(keys) ? keys : [keys], ch = {};
+      return tx('readwrite', function (s) { list.forEach(function (k) { s.delete(k); ch[k] = {}; }); }).then(function () {
+        changeL.slice().forEach(function (f) { try { f(ch, 'local'); } catch (e) { /* ignore */ } });
+      });
+    },
+    clear: function () { return tx('readwrite', function (s) { s.clear(); }); }
+  };
+  function cbWrap(fn) {
+    return function () {
+      var a = Array.prototype.slice.call(arguments), cb = typeof a[a.length - 1] === 'function' ? a.pop() : null;
+      var p = fn.apply(null, a);
+      if (cb) { p.then(function (r) { cb(r); }, function () { cb(undefined); }); return undefined; }
+      return p;
+    };
+  }
+  // ----- رسائل وقت التشغيل -----
+  var msgL = [], startL = [];
+  function dispatch(msg, sender) {
+    return new Promise(function (resolve) {
+      var answered = false, pending = 0;
+      function sendResponse(v) { if (!answered) { answered = true; resolve(v); } }
+      for (var i = 0; i < msgL.length; i++) {
+        var r;
+        try { r = msgL[i](msg, sender || {}, sendResponse); } catch (e) { r = false; }
+        if (r === true) pending++;
+        if (answered) return;
+      }
+      if (!pending) resolve(undefined);
+    });
+  }
+  core.fromPortal = function (rec) { dispatch({ type: 'ADD', rec: rec }, { portal: true }); };
+  // ----- المنظومة (WebView الثاني) -----
+  var reqs = {}, seq = 0;
+  core.portalReply = function (id, obj) { var r = reqs[id]; if (r) { delete reqs[id]; r(obj); } };
+  function toPortal(msg) {
+    return new Promise(function (resolve) {
+      var id = 'r' + (++seq) + '-' + Date.now();
+      reqs[id] = resolve;
+      try { AndroidBridge.toPortal(id, JSON.stringify(msg)); } catch (e) { delete reqs[id]; resolve({ ok: false, error: 'تعذّر الاتصال بصفحة المنظومة' }); }
+    });
+  }
+  // ----- حفظ الملفات -----
+  function b64Of(blob) {
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onload = function () { var s = String(fr.result); res(s.slice(s.indexOf(',') + 1)); };
+      fr.onerror = function () { rej(fr.error); };
+      fr.readAsDataURL(blob);
+    });
+  }
+  core.saveUrl = function (url, filename) {
+    return fetch(url).then(function (r) { return r.blob(); }).then(function (blob) { return b64Of(blob).then(function (b64) {
+      AndroidBridge.saveBegin(filename || 'file', blob.type || 'application/octet-stream');
+      for (var i = 0; i < b64.length; i += 400000) AndroidBridge.saveChunk(b64.slice(i, i + 400000));
+      AndroidBridge.saveEnd();
+      return 1;
+    }); });
+  };
+  // ----- التنقل بين الصفحات -----
+  var BASE = location.href.replace(/[^\/]*$/, '');
+  var PAGES = { home: 'popup.html', forms: 'forms.html', oblig: 'obligations.html' };
+  var frames = {};
+  core.showPage = function (name, query) {
+    if (!PAGES[name]) name = 'home';
+    var f = frames[name];
+    if (!f) { f = frames[name] = document.createElement('iframe'); f.dataset.page = name; document.body.appendChild(f); f.src = BASE + PAGES[name] + (query ? '?' + query : ''); }
+    else if (query != null) f.src = BASE + PAGES[name] + (query ? '?' + query : '');
+    Object.keys(frames).forEach(function (k) { frames[k].classList.toggle('on', k === name); });
+    core.current = name;
+    try { AndroidBridge.pageShown(name); } catch (e) { /* ignore */ }
+  };
+  core.back = function () {
+    var f = frames[core.current]; if (!f) return false;
+    try { var d = f.contentDocument.querySelector('dialog[open]'); if (d) { d.close(); return true; } } catch (e) { /* ignore */ }
+    return false;
+  };
+  core.navigate = function (url) {
+    var u; try { u = new URL(url, BASE); } catch (e) { return; }
+    var file = u.pathname.split('/').pop();
+    var name = Object.keys(PAGES).filter(function (k) { return PAGES[k] === file; })[0];
+    if (name) { core.showPage(name, u.search ? u.search.slice(1) : ''); try { AndroidBridge.selectTab(name); } catch (e) { /* ignore */ } }
+  };
+  var badge = '';
+  core.chromeFor = function () {
+    return {
+      storage: { local: { get: cbWrap(storage.get), set: cbWrap(storage.set), remove: cbWrap(storage.remove), clear: cbWrap(storage.clear) }, onChanged: { addListener: function (f) { changeL.push(f); } } },
+      runtime: {
+        sendMessage: function (msg, cb) { var p = dispatch(msg, {}); if (typeof cb === 'function') { p.then(cb); return undefined; } return p; },
+        onMessage: { addListener: function (f) { msgL.push(f); } },
+        onStartup: { addListener: function (f) { startL.push(f); } },
+        getURL: function (p) { return BASE + String(p || '').replace(/^\//, ''); }
+      },
+      tabs: {
+        query: function () { var ok = false; try { ok = AndroidBridge.portalReady(); } catch (e) { /* ignore */ } return Promise.resolve(ok ? [{ id: 1 }] : []); },
+        sendMessage: function (id, msg) { return toPortal(msg); },
+        create: function (o) { core.navigate((o && o.url) || ''); return Promise.resolve({ id: 2 }); }
+      },
+      downloads: { download: function (o) { return core.saveUrl(o.url, o.filename); } },
+      action: {
+        setBadgeText: function (o) { badge = (o && o.text) || ''; try { AndroidBridge.badge(badge); } catch (e) { /* ignore */ } return Promise.resolve(); },
+        setBadgeBackgroundColor: function () { return Promise.resolve(); }
+      }
+    };
+  };
+  window.chrome = core.chromeFor(window);
+  window.importScripts = function () {};
+  core.boot = function () { startL.forEach(function (f) { try { f(); } catch (e) { /* ignore */ } }); core.showPage(new URLSearchParams(location.search).get('page') || 'home'); };
+})();
+</script>
+<script src="lib/jszip.min.js"></script>
+<script src="parse.js"></script>
+<script src="fillTemplate.js"></script>
+<script src="labels.js"></script>
+<script src="background.js"></script>
+<script>window.__core.boot();</script>
+</body>
+</html>

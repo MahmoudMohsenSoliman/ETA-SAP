@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="chrome-shim.js"></script>
+<title>VTF1 Export</title>
+<style>
+  body { font-family: Tahoma, Arial, sans-serif; width: 300px; margin: 0; padding: 16px; font-size: 13px; background: #fafafa; color: #1d1d1d; text-align: center; }
+  h1 { font-size: 14px; margin: 0 0 12px; }
+  button { font-family: inherit; font-size: 14px; padding: 10px 16px; border: 1px solid #0b7a4b; background: #0b7a4b; color: #fff; border-radius: 8px; cursor: pointer; width: 100%; margin-bottom: 8px; }
+  button.sec { background: #fff; color: #0b7a4b; }
+  button:disabled { opacity: .45; cursor: default; }
+  .status { margin-top: 6px; font-size: 12px; color: #555; line-height: 1.8; }
+  .opt { display: block; font-size: 12px; margin: 4px 0 10px; text-align: right; }
+  button.warn { color: #b00020; border-color: #b00020; font-size: 12px; padding: 6px; }
+  .ok { color: #0b7a4b; }
+  .cnt { font-weight: bold; margin-right: 4px; }
+  .cnt.red { color: #d32f2f; }
+  .hint { margin-top: 10px; font-size: 11px; color: #888; }
+</style>
+<link rel="stylesheet" href="mobile.css">
+</head>
+<body>
+  <h1>إقرار ض.ق.م — التصدير</h1>
+  <button id="btnOblig" class="sec">التزامات التقديم <span class="cnt red" id="cntOblig"></span></button>
+  <button id="btnForms" class="sec">قائمة النماذج <span class="cnt" id="cntForms"></span></button>
+  <button id="btnTax" class="sec" disabled>تصدير ملخص الضريبة</button>
+  <button id="btnSales" disabled>تصدير المبيعات</button>
+  <button id="btnPurch" disabled>تصدير المشتريات</button>
+  <label class="opt"><input type="checkbox" id="optText"> كتابة نصوص الأكواد بدل الأرقام (مثلاً: 1 = فاتورة)</label>
+  <button id="btnClear" class="sec warn">مسح البيانات المجمَّعة</button>
+  <div class="status" id="status">جارٍ الفحص…</div>
+  <div class="hint">لا يُنزَّل شيء تلقائياً. ادخل على الشهور واحداً تلو الآخر ليتجمّع كل شيء، ثم اضغط زر التصدير فيخرج ملف واحد بكل الشهور (ملخص الضريبة: ورقة لكل شهر).</div>
+  <script src="popup.js"></script>
+<script src="mobile.js"></script>
+</body>
+</html>

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="chrome-shim.js"></script>
+<meta charset="utf-8">
+<title>قائمة النماذج</title>
+<style>
+  :root { --g: #0b7a4b; --bd: #d9dde1; --bg: #f5f7f8; }
+  * { box-sizing: border-box; }
+  body { font-family: Tahoma, Arial, sans-serif; margin: 0; padding: 20px 24px; background: var(--bg); color: #1d1d1d; font-size: 14px; }
+  h1 { font-size: 18px; margin: 0 0 14px; }
+  .bar { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 10px 12px; align-items: flex-end; background: #fff; border: 1px solid var(--bd); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+  .bar label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #555; }
+  select, input[type=month], input[type=text] { font: inherit; padding: 6px 8px; border: 1px solid var(--bd); border-radius: 6px; background: #fff; min-width: 120px; }
+  button { white-space: nowrap; flex: none; font: inherit; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--g); background: var(--g); color: #fff; cursor: pointer; }
+  button.sec { background: #fff; color: var(--g); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.pdf { background: #fff; border-color: #d32f2f; color: #d32f2f; }
+  .tag.tag-orig { background: #1976d2; color: #fff; }
+  .tag.tag-amend { background: #fbc02d; color: #3b2f00; }
+  .grow { flex: 1; }
+  #prog:empty { display: none; }
+  td.wrapc { white-space: normal; max-width: 340px; }
+  .meta { color: #666; font-size: 12px; margin: 6px 2px 10px; }
+  .err { color: #b00020; margin: 6px 2px; }
+  .wrap { background: #fff; border: 1px solid var(--bd); border-radius: 10px; overflow: auto; max-height: calc(100vh - 230px); }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 9px 10px; border-bottom: 1px solid #eceff1; text-align: right; white-space: nowrap; }
+  th { position: sticky; top: 0; background: #eef6f1; color: #0b5c3a; font-weight: 600; }
+  td button { padding: 3px 10px; font-size: 13px; }
+  td.num { font-variant-numeric: tabular-nums; }
+  tr:hover td { background: #fafcfb; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #eef6f1; color: #0b5c3a; font-size: 12px; }
+  .empty { padding: 30px; text-align: center; color: #888; }
+  .note { font-size: 12px; color: #888; margin-top: 10px; }
+.pnav{display:flex;gap:6px;margin:0 0 12px}.pnav a{flex:1;text-align:center;padding:9px 12px;border:1px solid var(--bd,#d9dde1);border-radius:8px;background:#fff;color:#0b7a4b;text-decoration:none;font-weight:600}.pnav a.on{background:#0b7a4b;color:#fff;border-color:#0b7a4b}
+</style>
+<link rel="stylesheet" href="mobile.css">
+</head>
+<body>
+  <nav class="pnav"><a href="forms.html" class="on">قائمة النماذج</a><a href="obligations.html">التزامات التقديم</a></nav>
+  <h1>قائمة النماذج</h1>
+
+  <div class="bar">
+    <button id="btnRefresh">تحديث القائمة من الموقع</button>
+    <label>نوع النموذج
+      <select id="fType"><option value="">الكل</option></select>
+    </label>
+    <label>الفترة من
+      <input type="month" id="fFrom">
+    </label>
+    <label>الفترة إلى
+      <input type="month" id="fTo">
+    </label>
+    <button id="btnReset" class="sec">إلغاء الفلاتر</button>
+    <button id="btnAllX" title="تحميل كل الظاهر في ملف zip واحد (Excel)">تحميل كل الظاهر Excel</button>
+    <button id="btnAllP" class="pdf" title="تحميل كل الظاهر في ملف zip واحد (PDF)">تحميل كل الظاهر PDF</button>
+    <button id="btnStop" class="sec" style="display:none">إيقاف</button>
+  </div>
+
+  <div class="bar" id="accBox" style="display:none">
+    <label>رقم الحساب (AccountID)
+      <input type="text" id="accInput" placeholder="مثال: 2000055858">
+    </label>
+    <button id="btnAcc">استخدام هذا الرقم وتحديث القائمة</button>
+  </div>
+
+  <div class="meta" id="prog" style="min-height:18px"></div>
+  <div class="meta"><span id="meta"></span> <button id="btnRaw" class="sec" style="padding:2px 10px;font-size:12px;margin-right:10px">حفظ الرد الخام (JSON)</button></div>
+  <div class="err" id="err"></div>
+
+  <div class="wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>رقم النموذج</th>
+          <th>النوع</th>
+          <th>الفترة</th>
+          <th>الفترة من</th>
+          <th>الفترة إلى</th>
+          <th>العملية</th>
+          <th>الحالة</th>
+          <th>تاريخ الاستلام</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty" id="empty" style="display:none">لا توجد نماذج مطابقة.</div>
+  </div>
+
+  <script src="lib/jszip.min.js"></script>
+<script src="forms.js"></script>
+<script src="mobile.js"></script>
+</body>
+</html>

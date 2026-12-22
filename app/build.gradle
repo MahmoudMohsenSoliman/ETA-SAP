@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.vtf1.capture'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.vtf1.capture'
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    signingConfigs {
+        // توقيع الإصدار: من متغيرات البيئة إن وُجدت، وإلا بمفتاح التصحيح ليمكن تثبيت الـ APK مباشرة
+        release {
+            def ks = System.getenv('KEYSTORE_FILE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS')
+                keyPassword System.getenv('KEY_PASSWORD')
+            } else {
+                initWith signingConfigs.debug
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release
+        }
+    }
+    lint { abortOnError false }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // ملفات القوالب xlsx لا تُضغط
+    aaptOptions { noCompress 'xlsx' }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.11.0'
+}
