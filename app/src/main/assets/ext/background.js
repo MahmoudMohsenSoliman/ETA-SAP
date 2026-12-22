@@ -574,9 +574,26 @@ async function refreshList(what, preferredAccount) {
   return { ok: true, count: rows.length, via: res.via };
 }
 const refreshForms = (acc) => refreshList('FORMS', acc);
+async function refreshAllLists() {
+  const out = {};
+  try { out.forms = await refreshList('FORMS', ''); } catch (e) { out.forms = { ok: false, error: String((e && e.message) || e) }; }
+  try { out.oblig = await refreshList('OBLIG', ''); } catch (e) { out.oblig = { ok: false, error: String((e && e.message) || e) }; }
+  out.ok = !!((out.forms && out.forms.ok) || (out.oblig && out.oblig.ok));
+  return out;
+}
+async function reloadPortal() {
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://fpascs.eta.gov.eg/*' });
+    for (const t of tabs) { try { await chrome.tabs.reload(t.id); } catch (e) { /* ignore */ } }
+  } catch (e) { /* ignore */ }
+}
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === 'ADD') {
+    if (msg.rec && msg.rec.__loggedin) { // بعد تسجيل الدخول: نحدّث القوائم تلقائيًا من الموقع
+      chain = chain.then(async () => { await new Promise((r) => setTimeout(r, 3500)); await refreshAllLists(); }).then(() => sendResponse({ ok: true }));
+      return true;
+    }
     if (msg.rec && msg.rec.__logout) { chain = chain.then(clearAllData).then(() => sendResponse({ ok: true })); return true; }
     addRecord(msg.rec).then(() => sendResponse({ ok: true }));
     return true;
@@ -596,6 +613,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  // تحديث كل القوائم من الموقع (النماذج + الالتزامات)
+  if (msg && msg.type === 'REFRESH_ALL') {
+    refreshAllLists().then(sendResponse);
+    return true;
+  }
+  // إعادة تحميل صفحة المنظومة المفتوحة
+  if (msg && msg.type === 'RELOAD_PORTAL') {
+    reloadPortal().then(() => sendResponse({ ok: true }));
+    return true;
+  }
   if (msg && msg.type === 'LIST_FORMS') {
     refreshForms(msg.accountId).then(sendResponse);
     return true;

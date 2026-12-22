@@ -260,3 +260,6 @@ document.addEventListener('click', (e) => {
   const q = new URLSearchParams({ draft: b.dataset.id, acc: (DATA && DATA.accountId) || '', from: b.dataset.s || '', to: b.dataset.e || '' });
   window.open(chrome.runtime.getURL('obligations.html') + '?' + q.toString(), '_blank');
 });
+
+// أي تحديث للقائمة في الخلفية (بعد حفظ/إرسال/دخول) ينعكس مباشرة على الصفحة المفتوحة
+try { chrome.storage.onChanged.addListener((ch) => { if (ch.vtf1_forms) { send({ type: 'GET_FORMS' }).then((d) => { if (d) { DATA = d; try { fillTypeFilter(); } catch (e) { /* ignore */ } render(); } }); } }); } catch (e) { /* ignore */ }

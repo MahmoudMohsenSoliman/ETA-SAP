@@ -493,6 +493,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> { for (int i = 0; i < 4; i++) if (tabNames[i].equals(name)) select(i, false); });
         }
         @JavascriptInterface public void pageShown(String name) { }
+        @JavascriptInterface public void reloadPortal() { runOnUiThread(() -> { if (portal != null) portal.reload(); }); }
         @JavascriptInterface public void saveBegin(String name, String mime) { saveBuf = new ByteArrayOutputStream(); saveName = name; saveMime = mime; }
         @JavascriptInterface public void saveChunk(String b64) {
             try { if (saveBuf != null) saveBuf.write(Base64.decode(b64, Base64.DEFAULT)); } catch (Exception e) { /* ignore */ }
