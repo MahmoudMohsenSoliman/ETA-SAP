@@ -1,17 +1,11 @@
 const $ = (id) => document.getElementById(id);
 const CATS = ['قيمة مضافة', 'دخل', 'خصم وتحصيل', 'مرتبات', 'أخرى'];
-// الحالات التي تُعدّ "مقدَّمة" (النص الظاهر في عمود الحالة): "تمت الموافقه إليكترونيا" أو "تقديم نهائي من الممول".
-// المطابقة بعد توحيد الهمزات والتاء المربوطة/الهاء وإزالة التشكيل والمسافات الزائدة.
-function normStatus(t) {
-  return String(t || '').replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
-}
-const SUBMITTED_PHRASES = ['تمت الموافقه الكترونيا', 'تقديم نهائي من الممول'];
-function isSubmitted(status) {
-  const n = normStatus(status).replace(/اليكترونيا/g, 'الكترونيا');
-  return SUBMITTED_PHRASES.some((p) => n.indexOf(p) !== -1);
-}
+// تعريف «مقدَّم» وتوحيد الحالة في vatsum.js (مشترك مع الملف المجمّع والصفحة الرئيسية)
+const normStatus = VATSum.normStatus;
+const isSubmitted = VATSum.statusSubmitted;
 const ORIG_CATS = new Set(['قيمة مضافة', 'دخل']);
 let DATA = null; // {rows, raw, fetchedAt, ...}
+let NUMS = {};    // رقم الإقرار ضمن الفترة: 0 = أصلي، 1 = معدل 1، 2 = معدل 2 ...
 
 function send(msg) {
   return new Promise((resolve) => {
@@ -59,9 +53,10 @@ function computeOrigTags(rows) {
     groups.get(k).push(r);
   });
   const tags = {};
+  NUMS = {};
   groups.forEach((list) => {
     list.sort((a, b) => (a.id.length - b.id.length) || a.id.localeCompare(b.id));
-    list.forEach((r, i) => { tags[r.id] = i === 0 ? 'orig' : 'amend'; });
+    list.forEach((r, i) => { tags[r.id] = i === 0 ? 'orig' : 'amend'; NUMS[r.id] = i; });
   });
   return tags;
 }
@@ -76,7 +71,7 @@ function periodLabel(r) {
 function fileNames(rows, TAGS) {
   const names = {}, count = {};
   rows.forEach((r) => {
-    const tag = TAGS[r.id] === 'orig' ? 'أصلي' : TAGS[r.id] === 'amend' ? 'معدل' : '';
+    const tag = TAGS[r.id] === 'orig' ? 'أصلي' : TAGS[r.id] === 'amend' ? 'معدل ' + NUMS[r.id] : '';
     const n = [r.category, tag, periodLabel(r)].filter(Boolean).join(' ');
     names[r.id] = n; count[n] = (count[n] || 0) + 1;
   });
@@ -96,7 +91,7 @@ function render() {
     '<tr>' +
     '<td class="num">' + esc(r.id) + '</td>' +
     '<td class="wrapc"><span class="tag">' + esc(r.category) + '</span> ' +
-      (TAGS[r.id] === 'orig' ? '<span class="tag tag-orig">أصلي</span> ' : TAGS[r.id] === 'amend' ? '<span class="tag tag-amend">معدل</span> ' : '') +
+      (TAGS[r.id] === 'orig' ? '<span class="tag tag-orig">أصلي</span> ' : TAGS[r.id] === 'amend' ? '<span class="tag tag-amend">معدل ' + NUMS[r.id] + '</span> ' : '') +
       esc(r.type) + '</td>' +
     '<td>' + esc(r.period) + '</td>' +
     '<td class="num">' + esc(r.start) + '</td>' +
@@ -114,8 +109,7 @@ function render() {
   )).join('');
   $('empty').style.display = rows.length ? 'none' : 'block';
   VISIBLE = rows;
-  $('btnAllX').textContent = 'تحميل كل الظاهر Excel (' + rows.filter((r) => r.typeId === 'VTF1').length + ')';
-  $('btnAllP').textContent = 'تحميل كل الظاهر PDF (' + rows.length + ')';
+  bulkCounts();
   if (DATA) {
     const when = DATA.fetchedAt ? new Date(DATA.fetchedAt).toLocaleString('ar-EG') : '';
     const statuses = Array.from(new Set(DATA.rows.map((r) => r.status || '—'))).join('، ');
@@ -198,16 +192,43 @@ function b64ToBytes(b64) {
   for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
   return u;
 }
+async function saveBlob(blob, fname) {
+  const url = URL.createObjectURL(blob);
+  let viaApi = false;
+  try {
+    if (chrome.downloads && chrome.downloads.download) { await chrome.downloads.download({ url: url, filename: fname, saveAs: false }); viaApi = true; }
+  } catch (e) { viaApi = false; }
+  if (!viaApi) {
+    const a = document.createElement('a');
+    a.href = url; a.download = fname;
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  setTimeout(() => URL.revokeObjectURL(url), 120000);
+}
+const isDraftRow = (r) => String(r.statusId || '').toUpperCase() === 'DRAFT' || normStatus(r.status).indexOf('مسود') !== -1;
+function bulkRows() { return $('cDraft').checked ? VISIBLE : VISIBLE.filter((r) => !isDraftRow(r)); }
+function bulkCounts() {
+  const pool = bulkRows();
+  $('btnAllX').textContent = 'تحميل كل الظاهر Excel (' + pool.filter((r) => r.typeId === 'VTF1').length + ')';
+  $('btnAllP').textContent = 'تحميل كل الظاهر PDF (' + pool.length + ')';
+  const shown = new Set(VISIBLE.map((r) => r.id));
+  const n = VATSum.select(DATA ? DATA.rows : [], { all: $('cAll').checked, drafts: $('cDraft').checked }).filter((x) => shown.has(x.r.id)).length;
+  $('btnAllC').textContent = 'ملف مجمّع Excel (' + n + ')';
+}
+$('cDraft').onchange = bulkCounts;
+$('cAll').onchange = bulkCounts;
 async function bulk(kind) {
   if (BUSY) return;
   const isPdf = kind === 'pdf';
-  const items = VISIBLE.filter((r) => isPdf || r.typeId === 'VTF1'); // Excel متاح لنماذج VTF1 فقط
-  const skipped = VISIBLE.length - items.length;
-  if (!items.length) { alert('لا توجد نماذج مناسبة ضمن الظاهر.'); return; }
+  const pool = bulkRows();
+  const drafted = VISIBLE.length - pool.length;
+  const items = pool.filter((r) => isPdf || r.typeId === 'VTF1'); // Excel متاح لنماذج VTF1 فقط
+  const skipped = pool.length - items.length;
+  if (!items.length) { alert('لا توجد نماذج مناسبة ضمن الظاهر.' + (drafted ? ' (المسودات غير محمَّلة: فعّل «تحميل المسودات»)' : '')); return; }
   const what = isPdf ? 'PDF' : 'Excel';
-  if (!confirm('سيتم تنزيل ' + items.length + ' ملف ' + what + ' بالتتابع داخل ملف zip واحد' + (skipped ? ' (تخطي ' + skipped + ' نموذج لا يدعم Excel)' : '') + '. متابعة؟')) return;
+  if (!confirm('سيتم تنزيل ' + items.length + ' ملف ' + what + ' بالتتابع داخل ملف zip واحد' + (skipped ? ' (تخطي ' + skipped + ' نموذج لا يدعم Excel)' : '') + (drafted ? ' (بدون ' + drafted + ' مسودة)' : '') + '. متابعة؟')) return;
   BUSY = true; STOP = false;
-  ['btnAllX', 'btnAllP', 'btnRefresh'].forEach((id) => { $(id).disabled = true; });
+  ['btnAllX', 'btnAllP', 'btnAllC', 'btnRefresh'].forEach((id) => { $(id).disabled = true; });
   $('btnStop').style.display = '';
   const zip = new JSZip(), used = {}, failed = [];
   let ok = 0;
@@ -232,24 +253,58 @@ async function bulk(kind) {
   }
   if (ok) {
     const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
-    const fname = 'نماذج ' + what + ' ' + new Date().toISOString().slice(0, 10) + '.zip';
-    const url = URL.createObjectURL(blob);
-    let viaApi = false;
-    try {
-      if (chrome.downloads && chrome.downloads.download) { await chrome.downloads.download({ url: url, filename: fname, saveAs: false }); viaApi = true; }
-    } catch (e) { viaApi = false; }
-    if (!viaApi) {
-      const a = document.createElement('a');
-      a.href = url; a.download = fname;
-      document.body.appendChild(a); a.click(); a.remove();
-    }
-    setTimeout(() => URL.revokeObjectURL(url), 120000);
+    await saveBlob(blob, 'نماذج ' + what + ' ' + new Date().toISOString().slice(0, 10) + '.zip');
   }
   $('prog').textContent = 'اكتمل: ' + ok + ' ملف' + (failed.length ? ' — ' + failed.length + ' ملاحظة/فشل (مذكورة في تقرير.txt داخل الملف)' : '') + (ok ? '' : ' — لم يُنزَّل شيء');
   $('btnStop').style.display = 'none';
-  ['btnAllX', 'btnAllP', 'btnRefresh'].forEach((id) => { $(id).disabled = false; });
+  ['btnAllX', 'btnAllP', 'btnAllC', 'btnRefresh'].forEach((id) => { $(id).disabled = false; });
   BUSY = false;
 }
+
+// ---------- ملف مجمّع: ملخص الضريبة (شهر + نوع الإقرار) + المبيعات كاملة + المشتريات كاملة ----------
+async function consolidated() {
+  if (BUSY) return;
+  computeOrigTags(DATA ? DATA.rows : []);
+  const all = $('cAll').checked, drafts = $('cDraft').checked;
+  // الاختيار من كل الإقرارات ثم حصره فيما يظهر بعد الفلاتر (حتى لا يتغير «المعتمد» بسبب الفلتر)
+  const shown = new Set(VISIBLE.map((r) => r.id));
+  const sel = VATSum.select(DATA ? DATA.rows : [], { all: all, drafts: drafts }).filter((x) => shown.has(x.r.id));
+  if (!sel.length) { alert('لا توجد نماذج قيمة مضافة (VTF1) مطابقة ضمن الظاهر.' + (drafts || all ? '' : ' (المسودات غير محمَّلة: فعّل «تحميل المسودات»)')); return; }
+  const months = new Set(sel.map((x) => x.month)).size;
+  if (!confirm('سيتم إنشاء ملف Excel واحد من ' + sel.length + ' إقرار (' + months + ' شهر): الإجمالي + ملخص الضريبة بالشهور + المبيعات + المشتريات.\n\n' +
+    (all ? 'يشمل الأصلي والمعدل والمسودة مع عمود «نوع الإقرار»، والإجماليات من الإصدار المعتمد لكل شهر فقط.'
+         : 'آخر إصدار مقدَّم من كل شهر' + (drafts ? '، والمسودة للشهر الذي لا إقرار مقدَّم له.' : ' (بدون مسودات).')) + '\n\nمتابعة؟')) return;
+  BUSY = true; STOP = false;
+  ['btnAllX', 'btnAllP', 'btnAllC', 'btnRefresh'].forEach((id) => { $(id).disabled = true; });
+  $('btnStop').style.display = '';
+  const out = [], failed = [];
+  for (let i = 0; i < sel.length && !STOP; i++) {
+    const x = sel[i], r = x.r;
+    $('prog').textContent = 'ملف مجمّع: ' + (i + 1) + ' / ' + sel.length + ' — ' + x.month + ' ' + x.type;
+    const res = await send({ type: 'FETCH_PARTS', id: r.id });
+    if (res && res.ok) {
+      out.push({ ym: x.ym, month: x.month, type: x.type, eff: x.eff, summary: res.summary, sales: res.sales, purch: res.purch });
+      if (res.notes && res.notes.length) failed.push(r.id + ': ' + res.notes.join(' | '));
+    } else {
+      failed.push(r.id + ' (' + x.month + '): ' + ((res && res.error) || 'فشل'));
+    }
+    await sleep(1000);
+  }
+  let msg = '';
+  if (out.length) {
+    $('prog').textContent = 'جارٍ بناء الملف المجمّع…';
+    const res = await send({ type: 'BUILD_CONSOLIDATED', items: out, all: all });
+    if (res && res.ok) {
+      await saveBlob(new Blob([b64ToBytes(res.b64)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'نماذج مجمعة ' + new Date().toISOString().slice(0, 10) + '.xlsx');
+      msg = 'اكتمل الملف المجمّع من ' + out.length + ' نموذج';
+    } else msg = 'فشل بناء الملف: ' + ((res && res.error) || '');
+  } else msg = 'لم يُجلب أي نموذج';
+  $('prog').textContent = msg + (failed.length ? ' — ملاحظات: ' + failed.join(' ؛ ') : '');
+  $('btnStop').style.display = 'none';
+  ['btnAllX', 'btnAllP', 'btnAllC', 'btnRefresh'].forEach((id) => { $(id).disabled = false; });
+  BUSY = false;
+}
+$('btnAllC').onclick = consolidated;
 $('btnAllX').onclick = () => bulk('xlsx');
 $('btnAllP').onclick = () => bulk('pdf');
 $('btnStop').onclick = () => { STOP = true; $('prog').textContent = 'جارٍ الإيقاف بعد الملف الحالي...'; };
@@ -260,3 +315,6 @@ document.addEventListener('click', (e) => {
   const q = new URLSearchParams({ draft: b.dataset.id, acc: (DATA && DATA.accountId) || '', from: b.dataset.s || '', to: b.dataset.e || '' });
   window.open(chrome.runtime.getURL('obligations.html') + '?' + q.toString(), '_blank');
 });
+
+// أي تحديث للقائمة في الخلفية (بعد حفظ/إرسال/دخول) ينعكس مباشرة على الصفحة المفتوحة
+try { chrome.storage.onChanged.addListener((ch) => { if (ch.vtf1_forms) { send({ type: 'GET_FORMS' }).then((d) => { if (d) { DATA = d; try { fillTypeFilter(); } catch (e) { /* ignore */ } render(); } }); } }); } catch (e) { /* ignore */ }

@@ -16,6 +16,7 @@
   button { white-space: nowrap; flex: none; font: inherit; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--g); background: var(--g); color: #fff; cursor: pointer; }
   button.sec { background: #fff; color: var(--g); }
   button:disabled { opacity: .45; cursor: default; }
+  label.chk { font-size: 12px; color: #4b5b54; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
   button.pdf { background: #fff; border-color: #d32f2f; color: #d32f2f; }
   .tag.tag-orig { background: #1976d2; color: #fff; }
   .tag.tag-amend { background: #fbc02d; color: #3b2f00; }
@@ -56,6 +57,9 @@
     <button id="btnReset" class="sec">إلغاء الفلاتر</button>
     <button id="btnAllX" title="تحميل كل الظاهر في ملف zip واحد (Excel)">تحميل كل الظاهر Excel</button>
     <button id="btnAllP" class="pdf" title="تحميل كل الظاهر في ملف zip واحد (PDF)">تحميل كل الظاهر PDF</button>
+    <button id="btnAllC" title="ملف Excel واحد: ملخص الضريبة (مع الشهر ونوع الإقرار) + المبيعات كاملة + المشتريات كاملة">ملف مجمّع Excel</button>
+    <label class="chk" title="المسودات لا تُحمَّل في الملف المجمّع ولا في التحميل الجماعي إلا عند تفعيل هذا الخيار"><input type="checkbox" id="cDraft"> تحميل المسودات</label>
+    <label class="chk" title="الافتراضي: آخر إصدار مقدَّم من كل شهر"><input type="checkbox" id="cAll"> الأصلي والمعدل والمسودة معًا (مجمّع)</label>
     <button id="btnStop" class="sec" style="display:none">إيقاف</button>
   </div>
 
@@ -91,7 +95,8 @@
   </div>
 
   <script src="lib/jszip.min.js"></script>
-<script src="forms.js"></script>
+<script src="vatsum.js"></script>
+  <script src="forms.js"></script>
 <script src="mobile.js"></script>
 </body>
 </html>

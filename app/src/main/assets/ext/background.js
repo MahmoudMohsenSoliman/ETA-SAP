@@ -3,7 +3,7 @@
 // - المبيعات/المشتريات: كل الأشهر في صفوف ملف واحد.
 // - ملخص الضريبة: ورقة لكل فترة (شهر) في ملف واحد.
 // قوالب الإكسل تُقرأ من ملفات الإضافة مرة واحدة فقط ثم تُحفظ محلياً.
-importScripts('lib/jszip.min.js', 'parse.js', 'fillTemplate.js', 'labels.js');
+importScripts('lib/jszip.min.js', 'parse.js', 'fillTemplate.js', 'labels.js', 'vatsum.js');
 
 const KEY = 'vtf1_batches';
 const SIG_KEY = 'vtf1_sig';
@@ -331,7 +331,7 @@ async function buildFormExcel(bundleId) {
   if (!tabs.length) return { ok: false, error: 'افتح صفحة منظومة الضرائب في تبويب أولاً ثم أعد المحاولة.' };
   let res;
   try {
-    res = await chrome.tabs.sendMessage(tabs[0].id, { type: 'PAGE_GETFORM', bundleId: bundleId, forms: FORM_FETCH }, { frameId: 0 });
+    res = await chrome.tabs.sendMessage(tabs[0].id, { type: 'PAGE_GETFORM', bundleId: bundleId, forms: summaryOnly ? FORM_FETCH.slice(0, 1) : FORM_FETCH }, { frameId: 0 });
   } catch (e) {
     return { ok: false, error: 'تعذّر الاتصال بصفحة المنظومة. أعد تحميلها (F5) ثم حاول مرة أخرى.' };
   }
@@ -368,6 +368,289 @@ async function buildFormExcel(bundleId) {
   const outB64 = extras.length ? await VTFTemplate.appendSheets(base, extras) : base;
 
   return { ok: true, b64: outB64, sheets: 1 + extras.length, notes: notes };
+}
+
+
+// ---------- ملف مجمّع لعدة نماذج: ملخص الضريبة (شهر + نوع الإقرار) + المبيعات كاملة + المشتريات كاملة ----------
+// جلب أجزاء نموذج واحد (ملخص + مبيعات + مشتريات) بصيغة بيانات خام ليجمّعها المستدعي
+async function fetchFormParts(bundleId, summaryOnly) {
+  const tabs = await chrome.tabs.query({ url: 'https://fpascs.eta.gov.eg/*' });
+  if (!tabs.length) return { ok: false, error: 'افتح صفحة منظومة الضرائب في تبويب أولاً ثم أعد المحاولة.' };
+  let res;
+  try {
+    res = await chrome.tabs.sendMessage(tabs[0].id, { type: 'PAGE_GETFORM', bundleId: bundleId, forms: FORM_FETCH }, { frameId: 0 });
+  } catch (e) {
+    return { ok: false, error: 'تعذّر الاتصال بصفحة المنظومة. أعد تحميلها (F5) ثم حاول مرة أخرى.' };
+  }
+  if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'فشل جلب بيانات النموذج' };
+  const byId = {};
+  (res.results || []).forEach(function (r) { byId[r.id] = r; });
+  const recOf = (id) => (byId[id] && byId[id].ok) ? { resCT: 'application/json', resBody: byId[id].body } : null;
+  const vtf3 = recOf('VTF3');
+  const periods = vtf3 ? collectVtf3Periods([vtf3]) : [];
+  const out = { ok: true, notes: [], summary: null, sales: [], purch: [] };
+  if (periods.length) {
+    const pr = periods[0], table = isTablePeriod(pr);
+    out.summary = { kind: table ? 'table' : 'vat', cells: table ? buildTableTaxCellMap(pr) : buildTaxSummaryCellMap(pr) };
+  } else out.notes.push('الملخص: ' + ((byId.VTF3 && byId.VTF3.error) || 'لا بيانات'));
+  if (!summaryOnly) [['ZVTF1_SALES', 'sales', 'المبيعات'], ['ZVTF1_PURCHASES', 'purch', 'المشتريات']].forEach(function (d) {
+    const rec = recOf(d[0]);
+    const rows = rec ? (VTF.collect([rec]).get(d[0]) || []) : [];
+    if (!rows.length) { out.notes.push(d[2] + ': ' + ((byId[d[0]] && byId[d[0]].error) || 'لا بيانات')); return; }
+    out[d[1]] = rows;
+  });
+  return out;
+}
+
+function decXml(t) {
+  return String(t).replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(+n); })
+    .replace(/&#x([0-9a-fA-F]+);/g, function (_, n) { return String.fromCharCode(parseInt(n, 16)); })
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+}
+function colNum(L) { let n = 0; for (let i = 0; i < L.length; i++) n = n * 26 + (L.charCodeAt(i) - 64); return n; }
+// يقرأ ورقة قالب الملخص: {rows: {r: {col: value}}, titles: [{r, text}], }
+function readSummarySheet(xml) {
+  const rows = {};
+  (xml.match(/<row\b[^>]*>[\s\S]*?<\/row>/g) || []).forEach(function (rx) {
+    const rn = +/r="(\d+)"/.exec(rx)[1];
+    const re = /<c r="([A-Z]+)(\d+)"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g; let m;
+    while ((m = re.exec(rx))) {
+      const body = m[4] || '';
+      const t = /<t[^>]*>([\s\S]*?)<\/t>/.exec(body), v = /<v>([^<]*)<\/v>/.exec(body);
+      let val = t ? decXml(t[1]) : (v ? (isNaN(+v[1]) ? v[1] : +v[1]) : null);
+      if (val == null || val === '') continue;
+      (rows[rn] = rows[rn] || {})[colNum(m[1])] = val;
+    }
+  });
+  const titles = [];
+  const mc = /<mergeCell ref="A(\d+):[A-Z]+\d+"\/>/g; let mm;
+  while ((mm = mc.exec(xml))) if (+mm[1] >= 5) titles.push(+mm[1]);
+  titles.sort(function (a, b) { return a - b; });
+  return { rows: rows, titles: titles };
+}
+
+// يقسّم ورقة الملخص إلى أقسام (عنوان + رؤوس + صفوف) بقيم فترة معيّنة
+function summaryRegions(tpl, cells) {
+  const regions = [];
+  tpl.titles.forEach(function (tr, i) {
+    const next = tpl.titles[i + 1] || 60;
+    const hdrRow = tr + 1;
+    const hdr = tpl.rows[hdrRow] || {};
+    const maxc = Math.max.apply(null, Object.keys(hdr).map(Number).concat([1]));
+    const titleText = (tpl.rows[tr] || {})[1] || '';
+    const header = []; for (let c = 1; c <= maxc; c++) header.push(hdr[c] != null ? String(hdr[c]) : '');
+    const data = [];
+    for (let r = tr + 2; r < next; r++) {
+      const line = []; let any = false;
+      for (let c = 1; c <= maxc; c++) {
+        const ref = String.fromCharCode(64 + c) + r;
+        let v = (tpl.rows[r] || {})[c];
+        if (cells[ref]) { v = cells[ref].value; }
+        if (v == null) v = '';
+        if (v !== '') any = true;
+        line.push(v);
+      }
+      if (any) data.push(line);
+    }
+    regions.push({ title: String(titleText), header: header, data: data });
+  });
+  return regions;
+}
+
+// أنماط ورقتي الملخص
+const ST = { head: 1, text: 2, num: 3, block: 4, mid: 5, tText: 6, tNum: 7, plus: 8, minus: 9, note: 10 };
+function sumXmlEsc(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function colL(i) { return String.fromCharCode(65 + i); }
+
+function sheetBuilder() {
+  const rows = [], merges = [];
+  let rn = 1;
+  const cell = (i, st, v) => {
+    const ref = colL(i) + rn;
+    if (typeof v === 'number') return '<c r="' + ref + '" s="' + st + '"><v>' + v + '</v></c>';
+    if (v == null || v === '') return '<c r="' + ref + '" s="' + st + '"/>';
+    return '<c r="' + ref + '" s="' + st + '" t="inlineStr"><is><t xml:space="preserve">' + sumXmlEsc(v) + '</t></is></c>';
+  };
+  return {
+    get row() { return rn; },
+    add: function (cells, ht) {
+      rows.push('<row r="' + rn + '"' + (ht ? ' ht="' + ht + '" customHeight="1"' : '') + '>' + cells.map((c, i) => cell(i, c[0], c[1])).join('') + '</row>');
+      // عنوان القسم أو الملاحظة: ندمج الأعمدة أفقيًا
+      if (cells.length === 1 && (cells[0][0] === ST.block || cells[0][0] === ST.note)) merges.push('A' + rn + ':F' + rn);
+      rn++;
+    },
+    gap: function () { rn++; },
+    merge: function (col, from, to) { if (to > from) merges.push(colL(col) + from + ':' + colL(col) + to); },
+    xml: function (widths) {
+      const cols = '<cols>' + widths.map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols>';
+      return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView rightToLeft="1" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>' +
+        cols + '<sheetData>' + rows.join('') + '</sheetData>' +
+        (merges.length ? '<mergeCells count="' + merges.length + '">' + merges.map((m) => '<mergeCell ref="' + m + '"/>').join('') + '</mergeCells>' : '') +
+        '<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
+    }
+  };
+}
+
+function buildSummaryBase(sheets) {
+  const zip = new JSZip();
+  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  zip.file('[Content_Types].xml', head + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+    sheets.map((x, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') +
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
+  zip.file('_rels/.rels', head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+  zip.file('xl/workbook.xml', head + '<workbook xmlns="' + ns + '" xmlns:r="' + rel + '"><sheets>' + sheets.map((x, i) => '<sheet name="' + x.name + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets></workbook>');
+  zip.file('xl/_rels/workbook.xml.rels', head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    sheets.map((x, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') +
+    '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  const font = (color, bold, sz) => '<font>' + (bold ? '<b/>' : '') + '<sz val="' + (sz || 11) + '"/>' + (color ? '<color rgb="' + color + '"/>' : '') + '<name val="Calibri"/></font>';
+  const solid = (c) => '<fill><patternFill patternType="solid"><fgColor rgb="' + c + '"/><bgColor indexed="64"/></patternFill></fill>';
+  const b = '<border><left style="thin"><color rgb="FFBFBFBF"/></left><right style="thin"><color rgb="FFBFBFBF"/></right><top style="thin"><color rgb="FFBFBFBF"/></top><bottom style="thin"><color rgb="FFBFBFBF"/></bottom><diagonal/></border>';
+  const xf = (fmt, f, fill, bd, align) => '<xf numFmtId="' + fmt + '" fontId="' + f + '" fillId="' + fill + '" borderId="' + bd + '" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="' + align + '" vertical="center" wrapText="1"/></xf>';
+  const fonts = [font('', false), font('FFFFFFFF', true), font('FF075C38', true, 12), font('', true), font('FF1B8A3A', false), font('FFC62828', false), font('FF6B7280', false, 10)];
+  const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>', solid('FF0B7A4B'), solid('FFE7F4EC')];
+  const xfs = [
+    xf(0, 0, 0, 0, 'general'), xf(0, 1, 2, 1, 'center'), xf(0, 0, 0, 1, 'right'), xf(164, 0, 0, 1, 'general'),
+    xf(0, 2, 3, 0, 'right'), xf(0, 0, 0, 1, 'center'), xf(0, 3, 3, 1, 'right'), xf(164, 3, 3, 1, 'general'),
+    xf(165, 4, 0, 1, 'general'), xf(166, 5, 0, 1, 'general'), xf(0, 6, 0, 0, 'right')
+  ];
+  zip.file('xl/styles.xml', head + '<styleSheet xmlns="' + ns + '">' +
+    '<numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="+#,##0.00;-#,##0.00;[Black]0.00"/><numFmt numFmtId="166" formatCode="\\-#,##0.00;\\+#,##0.00;[Black]0.00"/></numFmts>' +
+    '<fonts count="' + fonts.length + '">' + fonts.join('') + '</fonts><fills count="' + fills.length + '">' + fills.join('') + '</fills>' +
+    '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>' + b + '</borders>' +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    '<cellXfs count="' + xfs.length + '">' + xfs.join('') + '</cellXfs></styleSheet>');
+  sheets.forEach((x, i) => zip.file('xl/worksheets/sheet' + (i + 1) + '.xml', x.xml));
+  return zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
+}
+
+// أعمدة كل قسم (مشتركة بين الورقة الإجمالية والتفصيلية)
+const ADJ = [['تسويات (+)', 'add'], ['تسويات (-)', 'ded']];
+const SECTIONS = {
+  vat: [
+    { key: 'sales', title: 'تحليل المبيعات', label: 'فئة الضريبة', cols: [['قيمة السلع', 'goods'], ['قيمة الخدمات', 'services']].concat(ADJ, [['إجمالي القيمة', 'total'], ['الضريبة', 'tax']]) },
+    { key: 'inputs', title: 'تحليل المدخلات', label: 'المدخلات', cols: [['محلي', 'local'], ['مستورد', 'imported']].concat(ADJ, [['إجمالي القيمة', 'total'], ['ضريبة المدخلات', 'tax']]) }
+  ],
+  table: [
+    { key: 'table', title: 'ضريبة الجدول', label: 'فئة ضريبة الجدول', cols: [['الكمية', 'qty'], ['قيمة السلع', 'goods'], ['قيمة الخدمة', 'services']].concat(ADJ, [['إجمالي القيمة', 'total'], ['ضريبة الجدول', 'tax']]) },
+    { key: 'inputs', title: 'المدخلات (ممول الجدول)', label: 'المدخلات', cols: [['محلي', 'local'], ['مستورد', 'imported']].concat(ADJ, [['إجمالي القيمة', 'total'], ['ضريبة', 'tax']]) },
+    { key: 'sales', title: 'ضريبة القيمة المضافة (ممول الجدول)', label: 'فئة الضريبة', cols: [['وعاء ضريبة القيمة المضافة', 'base']].concat(ADJ, [['إجمالي القيمة', 'total'], ['الضريبة', 'tax']]) }
+  ]
+};
+const numSt = (key) => key === 'add' ? ST.plus : key === 'ded' ? ST.minus : ST.num;
+// القيم المحفوظة للتسويات قد تكون سالبة في الخصم؛ نعرضها بقيمتها المطلقة مع الإشارة من تنسيق الخلية
+const val = (row, key) => (key === 'add' || key === 'ded') ? Math.abs(row[key] || 0) : (row[key] || 0);
+
+function buildOverallSheet(agg, names) {
+  const sh = sheetBuilder();
+  sh.add([[ST.block, 'الملخص الإجمالي' + (names ? ' — ' + names : '')]]);
+  sh.add([[ST.note, 'الشهور: ' + agg.months.map((m) => m.slice(5) + '-' + m.slice(0, 4)).join(' ، ') + ' — من الإصدار المعتمد لكل شهر فقط']]);
+  sh.gap();
+  agg.kinds.forEach((k) => {
+    SECTIONS[k.kind].forEach((sec) => {
+      const rows = k[sec.key];
+      sh.add([[ST.block, sec.title]]);
+      sh.add([[ST.head, sec.label]].concat(sec.cols.map((c) => [ST.head, c[0]])), 30);
+      rows.forEach((row) => sh.add([[ST.text, row.label]].concat(sec.cols.map((c) => [numSt(c[1]), val(row, c[1])]))));
+      const t = VATSum.totalRow(rows);
+      sh.add([[ST.tText, 'الإجمالي']].concat(sec.cols.map((c) => [ST.tNum, val(t, c[1])])));
+      sh.gap();
+    });
+  });
+  const b = agg.balance;
+  sh.add([[ST.block, 'رصيد الضريبة']]);
+  [['ضريبة القيمة المضافة', b.vat], ['ضريبة المدخلات', b.inputs], ['الضريبة المستحقة', b.due], ['الرصيد الدائن السابق (أول شهر)', b.prev], ['دفع / خصم (رصيد آخر شهر)', b.net]]
+    .concat(b.hasTable ? [['ضريبة الجدول واجبة الأداء', b.tableDue]] : [])
+    .forEach((x) => sh.add([[ST.tText, x[0]], [ST.num, x[1]]]));
+  return sh.xml([36, 18, 18, 18, 18, 18, 18, 18]);
+}
+
+// ورقة الملخص التفصيلية: خلية الشهر الواحد مدمجة (ونوع الإقرار لكل إصدار)
+function buildDetailSheet(items, names) {
+  const sh = sheetBuilder();
+  if (names) { sh.add([[ST.block, 'الممول: ' + names]]); sh.gap(); }
+  const block = (title, header, list) => {
+    if (!list.length) return;
+    sh.add([[ST.block, title]]);
+    sh.add([[ST.head, 'الشهر'], [ST.head, 'نوع الإقرار']].concat(header.map((h) => [ST.head, h])), 30);
+    let mStart = sh.row, month = null, tStart = sh.row;
+    list.forEach((e) => {
+      if (month !== null && e.it.month !== month) { sh.merge(0, mStart, sh.row - 1); mStart = sh.row; }
+      month = e.it.month;
+      tStart = sh.row;
+      e.lines.forEach((line) => sh.add([[ST.mid, e.it.month], [ST.mid, e.it.type]].concat(line)));
+      sh.merge(1, tStart, sh.row - 1);
+    });
+    sh.merge(0, mStart, sh.row - 1);
+    sh.gap();
+  };
+  ['vat', 'table'].forEach((kind) => {
+    const of = items.filter((it) => it.data.kind === kind);
+    SECTIONS[kind].forEach((sec) => {
+      block(sec.title, [sec.label].concat(sec.cols.map((c) => c[0])), of.map((it) => {
+        const rows = it.data[sec.key], t = VATSum.totalRow(rows);
+        return {
+          it: it,
+          lines: rows.map((row) => [[ST.text, row.label]].concat(sec.cols.map((c) => [numSt(c[1]), val(row, c[1])])))
+            .concat([[[ST.tText, 'الإجمالي']].concat(sec.cols.map((c) => [ST.tNum, val(t, c[1])]))])
+        };
+      }));
+    });
+  });
+  const bh = (b) => [[ST.num, b.vat], [ST.num, b.inputs], [ST.num, b.due], [ST.num, b.prev], [ST.num, b.net]];
+  block('ملخص الضريبة', ['ضريبة القيمة المضافة', 'ضريبة المدخلات', 'الضريبة المستحقة', 'الرصيد الدائن السابق', 'دفع خصم'],
+    items.map((it) => ({ it: it, lines: [bh(it.data.balance)] })));
+  block('ضريبة الجدول واجبة الأداء', ['القيمة'],
+    items.filter((it) => it.data.kind === 'table').map((it) => ({ it: it, lines: [[[ST.num, it.data.tableDue]]] })));
+  return sh.xml([12, 14, 34, 18, 18, 18, 18, 18, 18, 18]);
+}
+
+// items: [{ ym, month, type, eff, summary:{kind,cells}, sales:[], purch:[] }] مرتبة زمنيًا
+async function buildConsolidated(items, all) {
+  const withSum = items.filter((it) => it.summary).map((it) => Object.assign({}, it, { data: VATSum.extract(it.summary) }));
+  const names = Array.from(new Set(withSum.map((it) => it.summary.cells && it.summary.cells.B2 && it.summary.cells.B2.value).filter(Boolean))).join(' ، ');
+  const sheets = [];
+  const eff = withSum.filter((it) => it.eff);
+  if (eff.length) sheets.push({ name: 'الإجمالي', xml: buildOverallSheet(VATSum.aggregate(eff), names) });
+  if (withSum.length) sheets.push({ name: 'ملخص الضريبة', xml: buildDetailSheet(withSum, names) });
+  if (!sheets.length) sheets.push({ name: 'ملخص الضريبة', xml: sheetBuilder().xml([20]) });
+  const base = await buildSummaryBase(sheets);
+
+  const opts = await getOpts();
+  const extras = [];
+  const defs = [['ZVTF1_SALES', 'sales', 'المبيعات'], ['ZVTF1_PURCHASES', 'purch', 'المشتريات']];
+  for (const d of defs) {
+    const rows = [];
+    items.forEach(function (it) {
+      (it[d[1]] || []).forEach(function (r) { rows.push(all ? Object.assign({}, r, { __RET: it.month + ' — ' + it.type, __EFF: !!it.eff }) : r); });
+    });
+    if (!rows.length) continue;
+    const t = await getTemplateBase64(d[0], FORM_TEMPLATES[d[0]].file);
+    extras.push({ name: d[2], b64: await VTFTemplate.fillTemplate(base64ToAb(t), rows, opts.codesAsText ? CODE_LABELS : null, all ? { extra: { header: 'نوع الإقرار', key: '__RET' } } : null) });
+  }
+  return extras.length ? VTFTemplate.appendSheets(base, extras) : base;
+}
+
+// ---------- الصفحة الرئيسية: ملخص سنوي (ذاكرة مؤقتة لأن الإقرار المقدَّم لا يتغير) ----------
+const DASH_KEY = 'vtf1_dash';
+let dashBusy = false;
+async function dashFetch(ids) {
+  if (dashBusy) return { ok: false, error: 'جارٍ الجلب بالفعل' };
+  dashBusy = true;
+  const failed = [];
+  try {
+    for (let i = 0; i < ids.length; i++) {
+      const res = await fetchFormParts(String(ids[i]), true);
+      if (!res || !res.ok) { failed.push(ids[i] + ': ' + ((res && res.error) || 'فشل')); if (i === 0) break; continue; }
+      if (!res.summary) { failed.push(ids[i] + ': ' + (res.notes || []).join(' ')); continue; }
+      const got = await chrome.storage.local.get(DASH_KEY);
+      const cache = got[DASH_KEY] || {};
+      cache[ids[i]] = VATSum.extract(res.summary);
+      await chrome.storage.local.set({ [DASH_KEY]: cache });
+      await new Promise((r) => setTimeout(r, 700));
+    }
+  } finally { dashBusy = false; }
+  return { ok: !failed.length, failed: failed };
 }
 
 async function downloadFormExcel(bundleId, name) {
@@ -574,9 +857,26 @@ async function refreshList(what, preferredAccount) {
   return { ok: true, count: rows.length, via: res.via };
 }
 const refreshForms = (acc) => refreshList('FORMS', acc);
+async function refreshAllLists() {
+  const out = {};
+  try { out.forms = await refreshList('FORMS', ''); } catch (e) { out.forms = { ok: false, error: String((e && e.message) || e) }; }
+  try { out.oblig = await refreshList('OBLIG', ''); } catch (e) { out.oblig = { ok: false, error: String((e && e.message) || e) }; }
+  out.ok = !!((out.forms && out.forms.ok) || (out.oblig && out.oblig.ok));
+  return out;
+}
+async function reloadPortal() {
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://fpascs.eta.gov.eg/*' });
+    for (const t of tabs) { try { await chrome.tabs.reload(t.id); } catch (e) { /* ignore */ } }
+  } catch (e) { /* ignore */ }
+}
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === 'ADD') {
+    if (msg.rec && msg.rec.__loggedin) { // بعد تسجيل الدخول: نحدّث القوائم تلقائيًا من الموقع
+      chain = chain.then(async () => { await new Promise((r) => setTimeout(r, 3500)); await refreshAllLists(); }).then(() => sendResponse({ ok: true }));
+      return true;
+    }
     if (msg.rec && msg.rec.__logout) { chain = chain.then(clearAllData).then(() => sendResponse({ ok: true })); return true; }
     addRecord(msg.rec).then(() => sendResponse({ ok: true }));
     return true;
@@ -596,6 +896,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  // تحديث كل القوائم من الموقع (النماذج + الالتزامات)
+  if (msg && msg.type === 'REFRESH_ALL') {
+    refreshAllLists().then(sendResponse);
+    return true;
+  }
+  // إعادة تحميل صفحة المنظومة المفتوحة
+  if (msg && msg.type === 'RELOAD_PORTAL') {
+    reloadPortal().then(() => sendResponse({ ok: true }));
+    return true;
+  }
   if (msg && msg.type === 'LIST_FORMS') {
     refreshForms(msg.accountId).then(sendResponse);
     return true;
@@ -608,6 +918,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === 'BUILD_FORM') {
     (msg.kind === 'pdf' ? buildFormPdf(String(msg.id)) : buildFormExcel(String(msg.id)))
       .then(sendResponse).catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+    return true;
+  }
+  if (msg && msg.type === 'DASH_FETCH') {
+    dashFetch(msg.ids || []).then(sendResponse).catch((e) => sendResponse({ ok: false, failed: [String((e && e.message) || e)] }));
+    return true;
+  }
+  // أجزاء نموذج واحد (للملف المجمّع)
+  if (msg && msg.type === 'FETCH_PARTS') {
+    fetchFormParts(String(msg.id)).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+    return true;
+  }
+  if (msg && msg.type === 'BUILD_CONSOLIDATED') {
+    buildConsolidated(msg.items || [], !!msg.all).then((b64) => sendResponse({ ok: true, b64: b64 })).catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
     return true;
   }
   if (msg && msg.type === 'DOWNLOAD_PDF') {

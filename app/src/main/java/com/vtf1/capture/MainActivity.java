@@ -58,6 +58,9 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 7;
 
     private WebView portal, shell;
+    private BusyOverlay busy;
+    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable busyTimeout = () -> hideBusy(false);
     private ProgressBar progress;
     private TextView title;
     private ImageButton btnDesktop;
@@ -137,6 +140,8 @@ public class MainActivity extends Activity {
         shell = new WebView(this);
         content.addView(shell, new FrameLayout.LayoutParams(-1, -1));
         content.addView(portal, new FrameLayout.LayoutParams(-1, -1));
+        busy = new BusyOverlay(this);
+        content.addView(busy, new FrameLayout.LayoutParams(-1, -1));
         root.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // الشريط السفلي (منطقة الإبهام)
@@ -317,11 +322,25 @@ public class MainActivity extends Activity {
     private void fillLogin(CredStore.Account a) {
         boolean sub = creds.autoSubmit() && !autoSubmitUsed;
         if (sub) autoSubmitUsed = true;   // محاولة واحدة تلقائية فقط لتفادي قفل الحساب بكلمة مرور خاطئة
+        if (sub) showBusy(BusyOverlay.LOCK, "جارٍ تسجيل الدخول", "نتحقق من بيانات الحساب…\nمن فضلك انتظر لحظات", 30000);
         portal.evaluateJavascript(fillScript(a.user, a.pass, sub), null);
         Toast.makeText(this, sub ? "تم إدخال بيانات الدخول والدخول…" : "تم إدخال بيانات الدخول", Toast.LENGTH_SHORT).show();
     }
 
+    // ---------------- غطاء التحميل (دخول/خروج/تحديث) ----------------
+    private void showBusy(int icon, String title, String sub, long maxMs) {
+        ui.removeCallbacks(busyTimeout);
+        busy.show(icon, title, sub);
+        ui.postDelayed(busyTimeout, maxMs);
+    }
+
+    private void hideBusy(boolean check) {
+        ui.removeCallbacks(busyTimeout);
+        if (busy != null) busy.hide(check);
+    }
+
     private void onLoginFound() {
+        hideBusy(false);
         if (tab != 1) select(1, true);
         List<CredStore.Account> list = creds.list();
         if (list.isEmpty()) { editAccount(-1, true); return; }
@@ -470,11 +489,21 @@ public class MainActivity extends Activity {
     // الجسر: صفحة المنظومة ← التطبيق
     private final class PortalBridge {
         @JavascriptInterface public void record(String json) {
+            if (json != null && json.length() < 300) {
+                if (json.contains("\"__logout\"")) runOnUiThread(() ->
+                    showBusy(BusyOverlay.EXIT, "جارٍ تسجيل الخروج", "نُنهي الجلسة ونمسح بيانات هذا الحساب من التطبيق…", 15000));
+                else if (json.contains("\"__loggedin\"")) runOnUiThread(() -> {
+                    busy.update(BusyOverlay.SYNC, "تم الدخول بنجاح", "نحدّث قوائم النماذج والالتزامات من المنظومة…");
+                    ui.removeCallbacks(busyTimeout);
+                    ui.postDelayed(() -> hideBusy(true), 5500);
+                });
+            }
             runOnUiThread(() -> shell.evaluateJavascript("__core.fromPortal(" + json + ")", null));
         }
         @JavascriptInterface public void reply(String id, String json) {
             runOnUiThread(() -> shell.evaluateJavascript("__core.portalReply(" + JSONObject.quote(id) + "," + json + ")", null));
         }
+        @JavascriptInterface public void busyLogin() { runOnUiThread(() -> showBusy(BusyOverlay.LOCK, "جارٍ تسجيل الدخول", "نتحقق من بيانات الحساب…\nمن فضلك انتظر لحظات", 30000)); }
         @JavascriptInterface public void loginFound() { runOnUiThread(MainActivity.this::onLoginFound); }
     }
 
@@ -493,6 +522,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> { for (int i = 0; i < 4; i++) if (tabNames[i].equals(name)) select(i, false); });
         }
         @JavascriptInterface public void pageShown(String name) { }
+        @JavascriptInterface public void reloadPortal() { runOnUiThread(() -> { if (portal != null) portal.reload(); }); }
         @JavascriptInterface public void saveBegin(String name, String mime) { saveBuf = new ByteArrayOutputStream(); saveName = name; saveMime = mime; }
         @JavascriptInterface public void saveChunk(String b64) {
             try { if (saveBuf != null) saveBuf.write(Base64.decode(b64, Base64.DEFAULT)); } catch (Exception e) { /* ignore */ }

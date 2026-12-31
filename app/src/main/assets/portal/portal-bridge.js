@@ -9,6 +9,24 @@
     try { PortalBridge.record(JSON.stringify(d.rec)); } catch (err) { /* ignore */ }
   });
   if (window !== window.top) return;
+  // تسجيل الدخول اليدوي: أول نقرة على زر الدخول بعد كتابة كلمة المرور → غطاء التحميل
+  (function () {
+    function pwFilled() {
+      var l = document.querySelectorAll('input[type=password]');
+      for (var i = 0; i < l.length; i++) if (l[i].offsetParent !== null && l[i].value) return true;
+      return false;
+    }
+    function fire() { try { PortalBridge.busyLogin(); } catch (e) { /* ignore */ } }
+    document.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest && e.target.closest('button,input[type=submit],input[type=button],[role=button]');
+      if (!b || !pwFilled()) return;
+      var txt = (b.id || '') + ' ' + (b.name || '') + ' ' + (b.value || '') + ' ' + (b.textContent || '');
+      if (b.type === 'submit' || /log\s*-?on|log\s*-?in|sign\s*-?in|دخول|تسجيل/i.test(txt)) fire();
+    }, true);
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target && e.target.type === 'password' && e.target.value) fire();
+    }, true);
+  })();
   window.__vtfApp = {
     handle: function (reqId, json) {
       var msg = JSON.parse(json), done = false, timer = null;

@@ -369,6 +369,7 @@ $('zSave').onclick = async () => {
     if (!edit) { ZTOKEN = ''; $('zSave').style.display = 'none'; }
     return;
   }
+  afterChange(); // تحديث كل القوائم وإعادة تحميل صفحة المنظومة
   if (edit || res.replaced || res.updated) {
     $('zPrev').innerHTML += '<div class="okbox">تم تحديث المسودة <b dir="ltr">' + esc(res.bundleId) + '</b> (ما زالت مسودة، لم يُسلَّم شيء).</div>';
     ZDRAFT = res.bundleId; $('zPdf').style.display = '';
@@ -389,6 +390,13 @@ $('zSave').onclick = async () => {
   $('zPdf').style.display = res.bundleId ? '' : 'none';
 };
 
+// بعد كل حفظ مسودة أو إرسال: نحدّث القوائم من الموقع ونعيد تحميل صفحة المنظومة ثم نعيد رسم القائمة
+async function afterChange() {
+  try { await send({ type: 'REFRESH_ALL' }); } catch (e) { /* ignore */ }
+  try { DATA = await send({ type: 'GET_OBLIG' }); fillTypeFilter(); render(); } catch (e) { /* ignore */ }
+  try { send({ type: 'RELOAD_PORTAL' }); } catch (e) { /* ignore */ }
+}
+
 // إرسال (تسليم نهائي) — لمسودة موجودة فقط، بعد تأكيد صريح
 $('zSend').onclick = async () => {
   if (!ZTOKEN) return;
@@ -402,6 +410,7 @@ $('zSend').onclick = async () => {
   $('zSend').disabled = false;
   if (!res || !res.ok) { $('zErr').textContent = (res && res.error) || 'تعذّر الإرسال.'; return; }
   ZTOKEN = ''; $('zSend').style.display = 'none'; $('zSave').style.display = 'none';
+  afterChange();
   $('zPrev').innerHTML = '<div class="okbox"><b>تم إرسال الطلب.</b> رقم الإقرار: <b dir="ltr">' + esc(res.bundleId) + '</b><br>تأكد من حالته في "قائمة النماذج" (حدّث القائمة).</div>';
 };
 
@@ -559,3 +568,6 @@ function dashHtml(rows) {
   });
   return h + '</div>';
 }
+
+// أي تحديث للقائمة في الخلفية (بعد حفظ/إرسال/دخول) ينعكس مباشرة على الصفحة المفتوحة
+try { chrome.storage.onChanged.addListener((ch) => { if (ch.vtf1_oblig) { send({ type: 'GET_OBLIG' }).then((d) => { if (d) { DATA = d; try { fillTypeFilter(); } catch (e) { /* ignore */ } render(); } }); } }); } catch (e) { /* ignore */ }

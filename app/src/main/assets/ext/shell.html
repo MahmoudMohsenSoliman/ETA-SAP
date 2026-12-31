@@ -150,6 +150,7 @@
       tabs: {
         query: function () { var ok = false; try { ok = AndroidBridge.portalReady(); } catch (e) { /* ignore */ } return Promise.resolve(ok ? [{ id: 1 }] : []); },
         sendMessage: function (id, msg) { return toPortal(msg); },
+        reload: function () { try { AndroidBridge.reloadPortal(); } catch (e) { /* ignore */ } return Promise.resolve(); },
         create: function (o) { core.navigate((o && o.url) || ''); return Promise.resolve({ id: 2 }); }
       },
       downloads: { download: function (o) { return core.saveUrl(o.url, o.filename); } },
@@ -168,6 +169,7 @@
 <script src="parse.js"></script>
 <script src="fillTemplate.js"></script>
 <script src="labels.js"></script>
+<script src="vatsum.js"></script>
 <script src="background.js"></script>
 <script>window.__core.boot();</script>
 </body>

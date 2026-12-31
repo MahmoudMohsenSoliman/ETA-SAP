@@ -123,7 +123,101 @@
     return styles;
   }
 
-  async function fillTemplate(arrayBuffer, rows, labels) {
+
+  // ---------- أنماط مشتقة (لون نص الصف، خط عريض، حد وتظليل الإجماليات) ----------
+  const COLOR_ADD = 'FF1B8A3A', COLOR_DISC = 'FFC62828';
+  async function styleKit(zip) {
+    let styles = await zip.file('xl/styles.xml').async('string');
+    const fonts = listItems(styles, 'font'), fills = listItems(styles, 'fill'), borders = listItems(styles, 'border');
+    const cx = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles);
+    const xfs = cx ? (cx[1].match(/<xf\b[^>]*?\/>|<xf\b[^>]*?>[\s\S]*?<\/xf>/g) || []) : [];
+    const cache = {};
+    function setAttr(x, name, val) {
+      const re = new RegExp('\\s' + name + '="[^"]*"');
+      x = x.replace(re, '');
+      return x.replace(/<xf\b/, '<xf ' + name + '="' + val + '"');
+    }
+    function derive(baseS, o) {
+      const key = baseS + '|' + (o.color || '') + '|' + (o.bold ? 'b' : '') + '|' + (o.total ? 't' : '');
+      if (cache[key] != null) return cache[key];
+      let x = xfs[+baseS] || xfs[0] || '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>';
+      if (o.color || o.bold) {
+        const fm = /fontId="(\d+)"/.exec(x);
+        let f = fonts[fm ? +fm[1] : 0] || '<font><sz val="11"/><name val="Calibri"/></font>';
+        if (o.color) {
+          if (/<color\b[^>]*\/>/.test(f)) f = f.replace(/<color\b[^>]*\/>/, '<color rgb="' + o.color + '"/>');
+          else if (/<name\b/.test(f)) f = f.replace(/<name\b/, '<color rgb="' + o.color + '"/><name');
+          else f = f.replace(/<\/font>/, '<color rgb="' + o.color + '"/></font>');
+        }
+        if (o.bold && !/<b\b/.test(f)) f = f.replace(/<font(\s[^>]*)?>/, function (m) { return m + '<b/>'; });
+        fonts.push(f);
+        x = x.replace(/fontId="\d+"/, 'fontId="' + (fonts.length - 1) + '"');
+        x = setAttr(x, 'applyFont', '1');
+      }
+      if (o.total) {
+        fills.push('<fill><patternFill patternType="solid"><fgColor rgb="FFE7F4EC"/><bgColor indexed="64"/></patternFill></fill>');
+        borders.push('<border><left/><right/><top style="thin"><color rgb="FF0B7A4B"/></top><bottom style="thin"><color rgb="FF0B7A4B"/></bottom><diagonal/></border>');
+        x = x.replace(/fillId="\d+"/, 'fillId="' + (fills.length - 1) + '"').replace(/borderId="\d+"/, 'borderId="' + (borders.length - 1) + '"');
+        x = setAttr(setAttr(x, 'applyFill', '1'), 'applyBorder', '1');
+      }
+      xfs.push(x);
+      return (cache[key] = xfs.length - 1);
+    }
+    async function commit() {
+      styles = setSection(styles, 'font', fonts, /<fills\b/);
+      styles = setSection(styles, 'fill', fills, /<borders\b/);
+      styles = setSection(styles, 'border', borders, /<cellStyleXfs\b|<cellXfs\b/);
+      styles = styles.replace(/<cellXfs\b[^>]*>[\s\S]*?<\/cellXfs>/, function () { return '<cellXfs count="' + xfs.length + '">' + xfs.join('') + '</cellXfs>'; });
+      zip.file('xl/styles.xml', styles);
+    }
+    return { derive: derive, commit: commit };
+  }
+
+  // نوع المستند: 2 = اشعار إضافة (يُضاف)، 3 = اشعار خصم (يُخصم)، غيرهما مستند عادي
+  function noteKind(v) {
+    const n = parseInt(String(v == null ? '' : v).trim(), 10);
+    return n === 2 ? 'add' : n === 3 ? 'disc' : '';
+  }
+  const SUM_CODES = ['TAMMOUNT', 'DISC', 'NET_AMM', 'TAX_VAL', 'TOTAL'];
+  const r2 = function (n) { return Math.round(n * 100) / 100; };
+  // مجاميع الجدول: العادي + الإضافة − الخصم
+  function computeTotals(rows, docCode) {
+    const t = { base: {}, add: {}, disc: {}, net: {}, hasAdd: false, hasDisc: false };
+    SUM_CODES.forEach(function (c) { t.base[c] = 0; t.add[c] = 0; t.disc[c] = 0; });
+    rows.forEach(function (row) {
+      const k = docCode ? noteKind(row[docCode]) : '';
+      if (k === 'add') t.hasAdd = true;
+      if (k === 'disc') t.hasDisc = true;
+      SUM_CODES.forEach(function (c) {
+        const n = toNum(row[c] == null ? '' : row[c]);
+        if (n == null) return;
+        const a = Math.abs(n);
+        if (k === 'add') t.add[c] += a; else if (k === 'disc') t.disc[c] += a; else t.base[c] += n;
+      });
+    });
+    SUM_CODES.forEach(function (c) { t.net[c] = r2(t.base[c] + t.add[c] - t.disc[c]); });
+    return t;
+  }
+
+  function addExtraHeader(xml, col, title) {
+    const L = colIndexToLetters(col);
+    const a1 = /<c r="A1"[^>]*?\ss="(\d+)"/.exec(xml);
+    xml = xml.replace(/(<row r="1"[^>]*>[\s\S]*?)(<\/row>)/, function (m, a, b) {
+      return a.replace(new RegExp('<c r="' + L + '1"[^>]*?(?:/>|>[\\s\\S]*?</c>)'), '') +
+        '<c r="' + L + '1" s="' + (a1 ? a1[1] : '0') + '" t="inlineStr"><is><t>' + esc(title) + '</t></is></c>' + b;
+    });
+    // عرض العمود: نقسم مدى <col> الذي يغطيه
+    xml = xml.replace(/<col\b[^>]*\/>/g, function (c) {
+      const mn = +/\smin="(\d+)"/.exec(c)[1], mx = +/\smax="(\d+)"/.exec(c)[1];
+      if (col < mn || col > mx) return c;
+      const at = function (a, b) { return c.replace(/\smin="\d+"/, ' min="' + a + '"').replace(/\smax="\d+"/, ' max="' + b + '"'); };
+      let mid = at(col, col).replace(/\swidth="[^"]*"/, '').replace(/\scustomWidth="[^"]*"/, '').replace('<col', '<col width="16" customWidth="1"');
+      return (mn < col ? at(mn, col - 1) : '') + mid + (mx > col ? at(col + 1, mx) : '');
+    });
+    return xml.replace(/(<dimension ref="A1:)[A-Z]+/, '$1' + L);
+  }
+
+  async function fillTemplate(arrayBuffer, rows, labels, fopts) {
     const zip = await JSZip.loadAsync(arrayBuffer);
     const sheetPath = 'xl/worksheets/sheet1.xml';
     const sheetXml = await zip.file(sheetPath).async('string');
@@ -152,21 +246,63 @@
       if (rn >= 3) placeholderRows[rn] = readRowCellStyles(rm[2]);
     }
 
+    const extra = fopts && fopts.extra;
     const newRows = [];
+    const kit = await styleKit(zip);
+    const docCode = colIndexes.map(function (c) { return codeMap[c]; }).filter(function (c) { return c === 'DOC_TYP_S' || c === 'DOC_TYP_P'; })[0] || '';
     rows.forEach(function (row, i) {
       const rNum = 3 + i;
       const styleMap = placeholderRows[rNum] || colStyleDefault;
+      const nk = docCode ? noteKind(row[docCode]) : '';   // إضافة = أخضر، خصم = أحمر
       const cells = [];
       for (let c = 1; c <= maxCol; c++) {
         const ref = colIndexToLetters(c) + rNum;
         const code = codeMap[c];
-        const style = styleMap[c] != null ? styleMap[c] : '0';
+        let style = styleMap[c] != null ? styleMap[c] : '0';
+        if (nk) style = kit.derive(style, { color: nk === 'add' ? COLOR_ADD : COLOR_DISC });
         cells.push(buildCell(ref, style, code, code ? row[code] : null, labels));
       }
-      newRows.push('<row r="' + rNum + '" spans="1:' + maxCol + '">' + cells.join('') + '</row>');
+      if (extra) {
+        let st = colStyleDefault[maxCol] != null ? colStyleDefault[maxCol] : '0';
+        if (nk) st = kit.derive(st, { color: nk === 'add' ? COLOR_ADD : COLOR_DISC });
+        cells.push('<c r="' + colIndexToLetters(maxCol + 1) + rNum + '" s="' + st + '" t="inlineStr"><is><t>' + esc(row[extra.key] || '') + '</t></is></c>');
+      }
+      newRows.push('<row r="' + rNum + '" spans="1:' + (maxCol + (extra ? 1 : 0)) + '">' + cells.join('') + '</row>');
     });
 
-    const lastRow = 2 + rows.length;
+    // صفوف الإجماليات أسفل الجدول (تُخصم اشعارات الخصم وتُضاف اشعارات الإضافة ضمنيًا)
+    let lastRow = 2 + rows.length;
+    if (rows.length && !(fopts && fopts.noTotals)) {
+      const counted = rows.filter(function (x) { return x.__EFF !== false; });
+      const tot = computeTotals(counted, docCode);
+      const defStyle = function (c) { const m = placeholderRows[lastRow + 2] || colStyleDefault; return m[c] != null ? m[c] : '0'; };
+      const mk = function (rNum, label, vals, o) {
+        const cells = [];
+        for (let c = 1; c <= maxCol; c++) {
+          const ref = colIndexToLetters(c) + rNum, code = codeMap[c];
+          const st = kit.derive(defStyle(c), { bold: !!o.bold, color: o.color, total: !!o.total });
+          if (c === 1) cells.push('<c r="' + ref + '" s="' + st + '" t="inlineStr"><is><t xml:space="preserve">' + esc(label) + '</t></is></c>');
+          else if (code && vals && SUM_CODES.indexOf(code) >= 0) cells.push('<c r="' + ref + '" s="' + st + '"><v>' + r2(vals[code]) + '</v></c>');
+          else cells.push('<c r="' + ref + '" s="' + st + '"/>');
+        }
+        return '<row r="' + rNum + '" spans="1:' + maxCol + '">' + cells.join('') + '</row>';
+      };
+      let r = lastRow + 2;                       // صف فاصل واحد
+      if (counted.length !== rows.length) newRows.push(mk(r++, 'الإجماليات من الإصدار المعتمد لكل شهر فقط (منعًا للتكرار)', null, { bold: true }));
+      if (tot.hasAdd || tot.hasDisc) {
+        newRows.push(mk(r++, 'إجمالي الفواتير والمستندات الأخرى', tot.base, { bold: true }));
+        if (tot.hasAdd) newRows.push(mk(r++, 'إجمالي اشعارات الإضافة (+)', tot.add, { bold: true, color: COLOR_ADD }));
+        if (tot.hasDisc) {
+          const neg = {}; SUM_CODES.forEach(function (c) { neg[c] = -tot.disc[c]; });
+          newRows.push(mk(r++, 'إجمالي اشعارات الخصم (−)', neg, { bold: true, color: COLOR_DISC }));
+        }
+        newRows.push(mk(r++, 'الإجمالي الصافي (بعد الخصم والإضافة)', tot.net, { bold: true, total: true }));
+      } else {
+        newRows.push(mk(r++, 'الإجمالي', tot.net, { bold: true, total: true }));
+      }
+      lastRow = r - 1;
+    }
+    await kit.commit();
     const newSheetData = '<sheetData>' + headerRowsXml + newRows.join('') + '</sheetData>';
     let newSheetXml = sheetXml.replace(/<sheetData>[\s\S]*?<\/sheetData>/, newSheetData);
     newSheetXml = newSheetXml.replace(
@@ -174,6 +310,7 @@
       '<dimension ref="A1:' + colIndexToLetters(maxCol) + lastRow + '"/>'
     );
 
+    if (extra) newSheetXml = addExtraHeader(newSheetXml, maxCol + 1, extra.header);
     zip.file(sheetPath, newSheetXml);
     // base64: يعمل بلا فرق داخل popup (نافذة) أو داخل service worker (بلا DOM/Blob)
     return zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
